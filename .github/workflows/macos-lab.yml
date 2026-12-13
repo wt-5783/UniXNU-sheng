@@ -44,6 +44,7 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
       UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+      CARGO_TARGET_ARM64E_APPLE_DARWIN_RUSTFLAGS: -C llvm-args=-enable-machine-outliner=never
     steps:
       - name: Check out device sources
         uses: actions/checkout@v4
@@ -123,6 +124,7 @@ jobs:
               output.write('CLANG_BIN=' + str(toolchain) + '/\n')
           PYTHON
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          printf 'pub fn f() {}\n' | rustc +1.98.0 -C llvm-args=-enable-machine-outliner=never --crate-type rlib - -o /tmp/test_outliner.rlib && rm -f /tmp/test_outliner.rlib
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: Identify kernel SDK cache
