@@ -50,6 +50,11 @@ jobs:
         with:
           path: device
           submodules: recursive
+      - name: Apply multi-boot macos+share ShengUfs patch
+        working-directory: device/drivers/ShengUfs
+        run: |
+          git apply --check ../../local-patches/shengufs-macos-and-share.patch
+          git apply ../../local-patches/shengufs-macos-and-share.patch
       - name: Check out core sources
         uses: actions/checkout@v4
         with:

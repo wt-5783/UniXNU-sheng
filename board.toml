@@ -10,8 +10,8 @@
 
 
 ["userdata"]
-"first_lba" = 3094592
-"last_lba" = 64007162
+"first_lba" = 99224320
+"last_lba" = 120195839
 "lba_bytes" = 4096
 
 
@@ -51,6 +51,7 @@
 
 ["payload"]
 "volume" = "SHENGESP"
+"timeout" = 1
 "size_mib" = 176
 "root_policies" = "{tree}/build/sheng-source-storage/root-policies.bin"
 "loader" = "firmware"
@@ -282,7 +283,7 @@ ramdisk_max_bytes = 199229440
 "skip_setup" = false
 # The persistent Data store sits below the 1 GiB log reserve at the end of userdata and must clear the root image
 # (16.4 GiB with OS, SystemOS, App and their .vroot tables). 215 GiB overlapped it by 36 MiB; 210 GiB leaves 5 GiB.
-"data_gib" = 210
+"data_gib" = 62
 # The owner apfs_boot_util for the read-only root container (launchd mount-phase-1/2), with apfs-boot-shim=1.
 "boot_shims" = true
 # The audio server plug-in as a macOS driver bundle in /Library/Audio/Plug-Ins/HAL (Library/ files of the addon).
