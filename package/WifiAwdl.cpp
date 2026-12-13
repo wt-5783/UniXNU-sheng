@@ -136,8 +136,7 @@ void opsStatusGet(void *, struct nw_wifi_awdl_status *out) {
 }
 void opsCountryGet(void *, char cc[3]) {
   // Match WifiNet.cpp country(): inspect cached AP beacons' 802.11d Country IE (id 7)
-  // first so CN social channels (ch 6 + ch 149) take effect immediately on boot even
-  // before firmware regulatory convergence, falling back to nw_wifi_country_get().
+  // so CN social channels (ch 6 + ch 149) take effect immediately on boot, else "XX".
   cc[0] = 'X';
   cc[1] = 'X';
   cc[2] = '\0';
@@ -154,14 +153,6 @@ void opsCountryGet(void *, char cc[3]) {
         best = b.signal_dbm;
         break;
       }
-    }
-  }
-  if (best == -200) {
-    char fw[3] = { 'X', 'X', '\0' };
-    nw_wifi_country_get(fw);
-    if (fw[0] >= 'A' && fw[0] <= 'Z' && fw[1] >= 'A' && fw[1] <= 'Z') {
-      cc[0] = fw[0];
-      cc[1] = fw[1];
     }
   }
 }
