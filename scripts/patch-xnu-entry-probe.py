@@ -38,6 +38,17 @@ import tempfile
 from pathlib import Path
 from unixnu.util import tool
 
+
+def _baremetal_clang():
+    for candidate in (
+        '/opt/homebrew/opt/llvm/bin/clang',
+        '/opt/homebrew/opt/llvm@22/bin/clang',
+        '/usr/local/opt/llvm/bin/clang',
+    ):
+        if Path(candidate).is_file() and __import__('os').access(candidate, __import__('os').X_OK):
+            return candidate
+    return tool('clang')
+
 ENTRY_VA = 0xFFFFFFF00B9D0488        # LC_UNIXTHREAD pc, `b start_first_cpu`
 START_FIRST_CPU = 0xFFFFFFF00B9D205C
 MMU_ENABLE_VA = 0xFFFFFFF00B9D2330   # msr SCTLR_EL1, x0
@@ -188,7 +199,7 @@ def assemble_c(source, va, workdir, symbols):
 
     The linker may start .text a little after VA (it keeps the ELF headers in front), so the
     load address is read back from the ELF and is what the caller must write the bytes to."""
-    clang = tool('clang')
+    clang = _baremetal_clang()
     lld = tool('ld.lld')
     objcopy = tool('llvm-objcopy')
     nm = tool('llvm-nm')
@@ -357,7 +368,7 @@ def branch(from_va, to_va):
 def assemble(source, va, symbols, workdir):
     asm, obj, elf, binary = (workdir / name for name in ('cave.S', 'cave.o', 'cave.elf', 'cave.bin'))
     asm.write_text(source)
-    clang = tool('clang')
+    clang = _baremetal_clang()
     lld = tool('ld.lld')
     objcopy = tool('llvm-objcopy')
     subprocess.run([clang, '--target=aarch64-none-elf', '-c', asm, '-o', obj], check=True)

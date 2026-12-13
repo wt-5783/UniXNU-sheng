@@ -125,6 +125,19 @@ jobs:
           PYTHON
           rustup toolchain install 1.98.0 --profile minimal --component rust-src
           printf 'pub fn f() {}\n' | rustc +1.98.0 -C llvm-args=-enable-machine-outliner=never --crate-type rlib - -o /tmp/test_outliner.rlib && rm -f /tmp/test_outliner.rlib
+          rm -rf /tmp/test_panic && mkdir -p /tmp/test_panic
+          /opt/homebrew/opt/llvm/bin/clang --target=aarch64-none-elf -ffreestanding -fno-builtin -fno-stack-protector \
+            -mgeneral-regs-only -fno-pic -mcmodel=tiny -Oz \
+            -DVINFO=0xfffffff00c0a2970UL -DMAX_MEM=0xfffffff00c000000UL \
+            -DPAGE_TOTAL=0xfffffff00c001000UL -DPAGE_FREE=0xfffffff00c001004UL \
+            -DPANIC_TEXT=0xfffffff00c002000UL -DPANIC_FLUSH=0xfffffff00c003000UL \
+            -Iuefi-sheng/Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib \
+            -c device/scripts/xnu-panic-screen.c -o /tmp/test_panic/panic.o
+          printf 'SECTIONS { . = 0xfffffff00bb925c0; .text : { *(.text.a_entry) *(.text.a_common) *(.text*) *(.rodata*) } /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.ARM.*) } }\n' > /tmp/test_panic/panic.ld
+          /opt/homebrew/opt/lld/bin/ld.lld -T /tmp/test_panic/panic.ld -e panic_screen /tmp/test_panic/panic.o -o /tmp/test_panic/panic.elf
+          /opt/homebrew/opt/llvm/bin/llvm-objcopy -O binary -j .text /tmp/test_panic/panic.elf /tmp/test_panic/panic.bin
+          python3 -c "import os,sys; sz=os.path.getsize('/tmp/test_panic/panic.bin'); print(f'panic_screen smoke size: {sz:#x} ({sz}/2624)'); sys.exit(0 if sz <= 2624 else 1)"
+          rm -rf /tmp/test_panic
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
       - name: Identify kernel SDK cache
