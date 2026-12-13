@@ -147,6 +147,28 @@ jobs:
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/xnu-work
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/.cache/fakeroot
             UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree/build/xnu
+      - name: Pin Ath12kWifi FreeBSD source commit
+        run: |
+          python3 - <<'PY'
+          import json, shutil, subprocess
+          from pathlib import Path
+          root = Path('device/drivers/Ath12kWifi')
+          spec = json.loads((root / 'tools/source-lock.json').read_text())['freebsd']
+          dst = root / 'deps/freebsd'
+          if dst.exists():
+              head = subprocess.check_output(['git', '-C', str(dst), 'rev-parse', 'HEAD'], text=True).strip()
+              if head == spec['commit']:
+                  print('freebsd already pinned at', head)
+                  raise SystemExit(0)
+              shutil.rmtree(dst)
+          dst.mkdir(parents=True, exist_ok=True)
+          subprocess.run(['git', 'init', str(dst)], check=True)
+          subprocess.run(['git', '-C', str(dst), 'remote', 'add', 'origin', spec['url']], check=True)
+          subprocess.run(['git', '-C', str(dst), 'sparse-checkout', 'init', '--no-cone'], check=True)
+          subprocess.run(['git', '-C', str(dst), 'fetch', '--depth', '1', '--filter=blob:none', 'origin', spec['commit']], check=True)
+          subprocess.run(['git', '-C', str(dst), 'checkout', '--detach', 'FETCH_HEAD'], check=True)
+          print('pinned freebsd at', spec['commit'])
+          PY
       - name: Prepare installation
         working-directory: UniXNU
         run: |
