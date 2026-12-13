@@ -43,7 +43,6 @@ extern "C" void sheng_ethernet_awdl_post_event(uint32_t code, const void *payloa
 extern "C" void native_wifi_logf(int level, const char *fmt, ...);
 extern "C" void sheng_wifi_wake(void);
 extern "C" int sheng_awdl_kev_post(struct kev_msg *) __asm__("_kev_post_msg");
-extern "C" void sheng_bt_set_awdl_coex(int active) __attribute__((weak_import));
 // KERNEL_PRIVATE in <net/kpi_interface.h>; signatures as in bsd/net/kpi_interface.c.
 extern "C" errno_t ifnet_notice_node_presence(ifnet_t ifp, struct sockaddr *sa, int32_t rssi, int lqm, int npm,
                                               u_int8_t srvinfo[48]);
@@ -315,7 +314,7 @@ void onAwdlStateChanged(const struct nw_wifi_awdl_status *status) {
 }
 
 void onAwdlBtCoexChanged(int ch6_active) {
-  if (sheng_bt_set_awdl_coex) sheng_bt_set_awdl_coex(ch6_active);
+  (void)ch6_active;
 }
 
 void onAwdlActionRx(const struct nw_wifi_awdl_action_meta *meta,
