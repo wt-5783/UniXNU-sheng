@@ -1,0 +1,24 @@
+Raise native 4 KiB bootstrap page-table pool to 36 pages (up to 16 GiB windows).
+
+DarwinBoot auto-expands the high memory window on 12 GiB sheng to 10 GiB
+(0x280000000), which needs 23-24 pages (2 L1 roots + 10-11 V=P L2 + 11 KVA L2)
+and stalls in Lbootstrap_tables_exhausted with the 16-page 6 GiB cap.
+36 pages (144 KiB in __DATA_CONST) covers up to DarwinBoot's 16 GiB limit
+(2 roots + 17 V=P L2 + 17 KVA L2) and fits inside the 298 KiB __DATA_CONST gap.
+
+diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
+--- a/osfmk/arm/pmap/pmap.h
++++ b/osfmk/arm/pmap/pmap.h
+@@ -116,10 +116,10 @@
+  */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 34)
+ #elif !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-/* Native 4 KiB: two roots plus up to seven L2 pages per 6 GiB mapping.
++/* Native 4 KiB: two roots plus up to seventeen L2 pages per mapping of up to 16 GiB.
+  * The physical and virtual bases may each straddle an extra 1 GiB region.
+  */
+-#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 16)
++#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 36)
+ #else /* defined(ARM_LARGE_MEMORY) */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 8)
+ #endif /* defined(ARM_LARGE_MEMORY) */
