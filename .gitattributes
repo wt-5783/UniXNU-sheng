@@ -8,6 +8,7 @@
 *.rs text eol=lf
 *.json text eol=lf
 *.patch text eol=lf -whitespace
+local-patches/Sheng-Ufs4-SkipLink.patch -text
 *.png binary
 *.jpg binary
 *.efi binary

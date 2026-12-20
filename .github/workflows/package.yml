@@ -22,7 +22,7 @@ on:
         description: "UEFI RAM memory-map target (all builds boot-8gb.img, boot-12gb.img and boot-16gb.img)"
         type: choice
         options: ["all", "8gb", "12gb", "16gb"]
-        default: "all"
+        default: "12gb"
       unixnu_ref:
         description: "UniXNU core ref (empty: match this branch if it exists on UniXNU/UniXNU, else main)"
         type: string
@@ -120,10 +120,42 @@ jobs:
             echo "work_dir=UniXNU/out/sheng/$OS_DIR/$CFG_DIR"
           } >> "$GITHUB_OUTPUT"
 
+      - name: restore legacy macOS Data seed cache (if present)
+        if: inputs.os == 'macos' && !inputs.init_data
+        uses: actions/cache/restore@v4
+        with:
+          path: UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr
+          key: sheng-macos27-build-v1-macOS-49226502987
+          restore-keys: sheng-macos27-build-v1-macOS-
+
+      - name: extract verified legacy Data seed and clean workspace
+        if: inputs.os == 'macos' && !inputs.init_data
+        run: |
+          LEGACY_SEED="UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/runtime/data.dbr"
+          EXPECTED_SHA="e12c989842224aba8a8e5774be673e65062f4e60d4f90eed73abfb1a415b3b42"
+          if [ -f "$LEGACY_SEED" ]; then
+            ACTUAL_SHA=$(shasum -a 256 "$LEGACY_SEED" | awk '{print $1}')
+            if [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ]; then
+              cp "$LEGACY_SEED" /tmp/preserved-data.dbr
+              echo "Extracted verified legacy data.dbr ($ACTUAL_SHA)"
+            else
+              echo "Legacy cache seed sha256 mismatch: $ACTUAL_SHA != $EXPECTED_SHA" >&2
+              exit 1
+            fi
+          else
+            echo "Legacy cache did not contain data.dbr; will rely on v3 data-cache or data_seed_url"
+          fi
+          rm -rf UniXNU device
+
       - uses: actions/checkout@v4
         with:
           path: device
           submodules: recursive
+      - name: apply multi-boot macos+share ShengUfs patch
+        working-directory: device/drivers/ShengUfs
+        run: |
+          git apply --check ../../local-patches/shengufs-macos-and-share.patch
+          git apply ../../local-patches/shengufs-macos-and-share.patch
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
@@ -141,6 +173,13 @@ jobs:
           ref: 39e7a6ea91b80941cdf9e1dafaad7264909c2d06
           path: uefi-sheng
           submodules: false
+      - name: apply multi-boot UFS patches to uefi-sheng
+        working-directory: uefi-sheng
+        run: |
+          cp -R ../device/local-patches/ShengUfsHcDxe Platforms/Xiaomi/shengPkg/Drivers/ShengUfsHcDxe
+          cp ../device/local-patches/Sheng-Ufs4-SkipLink.patch Resources/MuPatches/Sheng-Ufs4-SkipLink.patch
+          git apply --check ../device/local-patches/uefi-sheng-ufs.patch
+          git apply ../device/local-patches/uefi-sheng-ufs.patch
 
       - name: select Xcode
         run: |
@@ -272,6 +311,11 @@ jobs:
                   raise SystemExit('Saved seed differs; preserve and inspect it instead of replacing this installation')
               path.parent.mkdir(parents=True, exist_ok=True)
               path.write_bytes(data)
+          legacy = pathlib.Path('/tmp/preserved-data.dbr')
+          if not path.is_file() and legacy.is_file():
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_bytes(legacy.read_bytes())
+              print(f'Restored preserved Data seed from legacy cache ({hashlib.sha256(path.read_bytes()).hexdigest()})')
           if not path.is_file() and os.environ['INIT_DATA'] != 'true':
               raise SystemExit('No saved seed. Supply the ORIGINAL seed for an existing installation, or select init_data for a FIRST installation')
           PY
@@ -306,6 +350,34 @@ jobs:
           fi
           scripts/package.sh "${args[@]}"
 
+      - name: stage UEFI FD and verify preserved seed binding
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+          RAM_TARGET: ${{ inputs.ram }}
+          OS_PROFILE: ${{ inputs.os }}
+          INIT_DATA: ${{ inputs.init_data }}
+        run: |
+          if [ "$RAM_TARGET" != "all" ]; then
+            FD="uefi-sheng/Build/shengPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+            [ -f "$FD" ] || { echo "Missing UEFI FD: $FD" >&2; exit 1; }
+            SZ=$(stat -f%z "$FD")
+            [ "$SZ" -eq 3145728 ] || { echo "Unexpected UEFI FD size: $SZ != 3145728" >&2; exit 1; }
+            cp "$FD" "$WORK_DIR/boot/unixnu-uefi-sheng-${RAM_TARGET}.fd"
+            shasum -a 256 "$WORK_DIR/boot/unixnu-uefi-sheng-${RAM_TARGET}.fd"
+          fi
+          if [ "$OS_PROFILE" = "macos" ] && [ "$INIT_DATA" != "true" ]; then
+            python3 - "$WORK_DIR/package.manifest.json" <<'PY'
+          import json, sys
+          m = json.loads(open(sys.argv[1]).read())
+          rt = m.get('runtime', {})
+          uuid = rt.get('data_volume_uuid')
+          seed = rt.get('inputs', {}).get('data_ramdisk')
+          print(f'Verified manifest runtime: data_volume_uuid={uuid} data_ramdisk={seed}')
+          assert uuid == '67EF82F1-34A3-4E6D-9200-70AF5A6C4BF0', f'Unexpected data_volume_uuid: {uuid}'
+          assert seed == 'e12c989842224aba8a8e5774be673e65062f4e60d4f90eed73abfb1a415b3b42', f'Unexpected data_ramdisk: {seed}'
+          PY
+          fi
+
       - uses: actions/cache/save@v4
         if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
         with:
@@ -313,16 +385,6 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-
-      - name: installation seed backup
-        if: always() && steps.refs.outputs.uses_seed == 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: installation-seed-${{ inputs.os }}-${{ steps.refs.outputs.effective_page }}
-          retention-days: 1
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
 
       - name: images
         uses: actions/upload-artifact@v4
@@ -332,6 +394,7 @@ jobs:
           if-no-files-found: error
           path: |
             ${{ steps.refs.outputs.work_dir }}/boot/boot*.img
+            ${{ steps.refs.outputs.work_dir }}/boot/unixnu-uefi-sheng-*.fd
             ${{ steps.refs.outputs.work_dir }}/payload/payload.img
             ${{ steps.refs.outputs.work_dir }}/kernel/kernel.macho
             ${{ steps.refs.outputs.work_dir }}/package.manifest.json

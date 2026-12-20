@@ -1,0 +1,149 @@
+diff --git a/Platforms/Xiaomi/shengPkg/Include/APRIORI.inc b/Platforms/Xiaomi/shengPkg/Include/APRIORI.inc
+index 7aee19a..c22dcc3 100644
+--- a/Platforms/Xiaomi/shengPkg/Include/APRIORI.inc
++++ b/Platforms/Xiaomi/shengPkg/Include/APRIORI.inc
+@@ -57,6 +57,9 @@ APRIORI DXE {
+   INF Binaries/sheng/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
+ !endif
+ 
++!if $(SHENG_VENDOR_HW) == 0
++  INF shengPkg/Drivers/ShengUfsHcDxe/ShengUfsHcDxe.inf
++!endif
+   INF FatPkg/EnhancedFatDxe/Fat.inf
+ 
+ !if $(SHENG_VENDOR_HW) == 1
+@@ -87,7 +90,7 @@ APRIORI DXE {
+   INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
+   INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
+   INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf
+-  INF Binaries/sheng/MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
++  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
+   INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
+   INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+   INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
+diff --git a/Platforms/Xiaomi/shengPkg/Include/DXE.inc b/Platforms/Xiaomi/shengPkg/Include/DXE.inc
+index c334db1..dbe63b6 100644
+--- a/Platforms/Xiaomi/shengPkg/Include/DXE.inc
++++ b/Platforms/Xiaomi/shengPkg/Include/DXE.inc
+@@ -55,6 +55,12 @@
+   INF MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
+   INF FatPkg/EnhancedFatDxe/Fat.inf
+   INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
++!if $(SHENG_VENDOR_HW) == 0
++  INF shengPkg/Drivers/ShengUfsHcDxe/ShengUfsHcDxe.inf
++  INF MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
++  INF MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
++  INF MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
++!endif
+ 
+ !if $(SHENG_VENDOR_HW) == 1
+   INF Binaries/sheng/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
+diff --git a/Platforms/Xiaomi/shengPkg/Include/RAW.inc b/Platforms/Xiaomi/shengPkg/Include/RAW.inc
+index 263c70d..091cb60 100644
+--- a/Platforms/Xiaomi/shengPkg/Include/RAW.inc
++++ b/Platforms/Xiaomi/shengPkg/Include/RAW.inc
+@@ -1,8 +1,10 @@
+ // Board raw files must come from sheng firmware, not QRD8550.
++!if $(SHENG_VENDOR_HW) == 1
+   FILE FREEFORM = A1E235DE-E825-4591-9623-C43175811826 {
+     SECTION UI = "SecParti.cfg"
+     SECTION RAW = Binaries/sheng/RawFiles/SecParti.cfg
+   }
++!endif
+ 
+ !if $(USE_CUSTOM_DISPLAY_DRIVER) == 1
+   # Stock sheng N81A panel data, original FFS GUIDs and UI names, matched to
+diff --git a/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c b/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c
+index df7e3b7..097bc77 100644
+--- a/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c
++++ b/Platforms/Xiaomi/shengPkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -101,6 +101,7 @@ STATIC EFI_MEMORY_REGION_DESCRIPTOR gMemoryDescriptor[] = {
+   {"SECURITY CONTROL", 0x00780000, 0x00007000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+   {"QUP", 0x00800000, 0x00300000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+   {"PRNG_CFG_PRNG", 0x010C0000, 0x0000C000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++  {"UFS_MEM_UFS", 0x01D80000, 0x00040000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+   {"CRYPTO0 CRYPTO", 0x01DC0000, 0x00040000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+   {"CORE_TOP_CSR", 0x01F00000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+   {"PERIPH_SS", 0x08800000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+@@ -282,7 +283,9 @@ ShengPrepareMemoryMap (IN CONST VOID *Fdt)
+       !ShengTwoCells (Fdt, Root, "#address-cells") || !ShengTwoCells (Fdt, Root, "#size-cells") ||
+       !ShengTwoCells (Fdt, Res, "#address-cells") || !ShengTwoCells (Fdt, Res, "#size-cells")) { return; }
+   if (!ShengEnabled (Fdt, Memory) || !ShengRanges (Fdt, Memory, Free, &FreeCount) ||
+-      FreeCount == 0 || !ShengInitrd (Fdt, &Inputs[0])) { return; }
++      FreeCount == 0) { return; }
++  Inputs[0] = (SHENG_RAM_RANGE){0, 0};
++  BOOLEAN HasInitrd = ShengInitrd (Fdt, &Inputs[0]);
+   UINT64 HighBankBytes = 0;
+   for (UINTN I = 0; I < FreeCount; I++) {
+     UINT64 Base = Free[I].Base;
+@@ -329,6 +332,7 @@ ShengPrepareMemoryMap (IN CONST VOID *Fdt)
+       (UINT64)(UINTN)Fdt > MAX_UINT64 - Total - SHENG_PAGE_MASK) { return; }
+   Inputs[1] = (SHENG_RAM_RANGE){(UINT64)(UINTN)Fdt, (UINT64)(UINTN)Fdt + Total};
+   for (UINTN I = 0; I < ARRAY_SIZE (Inputs); I++) {
++    if (I == 0 && !HasInitrd) { continue; }
+     if (!((Inputs[I].Base >= 0x80000000ULL && Inputs[I].End <= 0x100000000ULL) ||
+           (Inputs[I].Base >= 0x880000000ULL && Inputs[I].End <= 0x1000000000ULL))) { return; }
+     Inputs[I].Base &= ~SHENG_PAGE_MASK;
+@@ -392,6 +396,7 @@ ShengPrepareMemoryMap (IN CONST VOID *Fdt)
+         Held.HobOption = HobOnlyNoCacheSetting;
+         // Boot inputs are explicitly mapped below.
+         for (UINTN K = 0; K < ARRAY_SIZE (Inputs); K++) {
++          if (K == 0 && !HasInitrd) { continue; }
+           if (Inputs[K].Base < Keep[J].End && Inputs[K].End > Keep[J].Base) {
+             Held.HobOption = AddMem;
+             break;
+@@ -403,6 +408,7 @@ ShengPrepareMemoryMap (IN CONST VOID *Fdt)
+   }
+   // Map handoff inputs that lie in gaps in the original firmware map.
+   for (UINTN I = 0; I < ARRAY_SIZE (Inputs); I++) {
++    if (I == 0 && !HasInitrd) { continue; }
+     SHENG_RAM_RANGE Missing[SHENG_RANGE_LIMIT] = {Inputs[I]};
+     UINTN MissingCount = 1;
+     for (UINTN J = 0; J < Count; J++) {
+diff --git a/Platforms/Xiaomi/shengPkg/Library/PlatformSecLib/PlatformSec.c b/Platforms/Xiaomi/shengPkg/Library/PlatformSecLib/PlatformSec.c
+index 0e3e55e..302fbaa 100644
+--- a/Platforms/Xiaomi/shengPkg/Library/PlatformSecLib/PlatformSec.c
++++ b/Platforms/Xiaomi/shengPkg/Library/PlatformSecLib/PlatformSec.c
+@@ -16,7 +16,7 @@ PlatformInitialize ()
+   ShengPrepareMemoryMap ((CONST VOID *)(UINTN)gSecEntryArg0);
+ 
+   // Set MDP SIDs
+-  CONST UINT16 MdpStreams[] = { 0x1C00, 0x1C01, 0x1C03, 0x1C04, 0x2801, 0x2C01 };
++  CONST UINT16 MdpStreams[] = { 0x1C00, 0x1C01, 0x1C03, 0x1C04, 0x2801, 0x2C01, 0x0060 };
+ 
+   // Detach IOMMU Domains
+   ArmSmmuDetach (MdpStreams, ARRAY_SIZE (MdpStreams));
+diff --git a/Platforms/Xiaomi/shengPkg/Library/ShengPlatformSecLib/ShengPlatformSecLib.c b/Platforms/Xiaomi/shengPkg/Library/ShengPlatformSecLib/ShengPlatformSecLib.c
+index 6dd6164..b4d0654 100644
+--- a/Platforms/Xiaomi/shengPkg/Library/ShengPlatformSecLib/ShengPlatformSecLib.c
++++ b/Platforms/Xiaomi/shengPkg/Library/ShengPlatformSecLib/ShengPlatformSecLib.c
+@@ -38,6 +38,6 @@ PlatformInitialize (VOID)
+     for (;;) __asm__ volatile ("wfe");
+   }
+   ShengPrepareMemoryMap ((CONST VOID *)(UINTN)gSecEntryArg0);
+-  CONST UINT16 MdpStreams[] = { 0x1C00, 0x1C01, 0x1C03, 0x1C04, 0x2801, 0x2C01 };
++  CONST UINT16 MdpStreams[] = { 0x1C00, 0x1C01, 0x1C03, 0x1C04, 0x2801, 0x2C01, 0x0060 };
+   ArmSmmuDetach (MdpStreams, ARRAY_SIZE (MdpStreams));
+ }
+diff --git a/Platforms/Xiaomi/shengPkg/sheng.dsc b/Platforms/Xiaomi/shengPkg/sheng.dsc
+index 6277121..eef0ecd 100644
+--- a/Platforms/Xiaomi/shengPkg/sheng.dsc
++++ b/Platforms/Xiaomi/shengPkg/sheng.dsc
+@@ -133,10 +133,17 @@
+   UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+   shengPkg/Drivers/ShengKeyInputDxe/ShengKeyInputDxe.inf
+   DarwinBootPkg/Driver/DarwinBoot.inf
++!if $(SHENG_VENDOR_HW) == 0
++  shengPkg/Drivers/ShengUfsHcDxe/ShengUfsHcDxe.inf
++  MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
++  MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
++  MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
++!endif
+ 
+ [LibraryClasses]
+   UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf
+   FdtLib|MdePkg/Library/BaseFdtLib/BaseFdtLib.inf
++  UefiScsiLib|MdePkg/Library/UefiScsiLib/UefiScsiLib.inf
+ 
+ [BuildOptions]
+ !if $(SHENG_RAM_GB) == 16

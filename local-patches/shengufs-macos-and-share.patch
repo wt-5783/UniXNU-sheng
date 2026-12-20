@@ -1,0 +1,471 @@
+diff --git a/NativeUfs.cpp b/NativeUfs.cpp
+index f35f6a7..6012602 100644
+--- a/NativeUfs.cpp
++++ b/NativeUfs.cpp
+@@ -2466,6 +2466,8 @@ class NativeUfsBlock : public IOBlockStorageDevice {
+   uint32_t bounceFree = 0;
+   IOLock *windowLock = nullptr;   // guards bounceFree
+   bool online = false;
++  bool writableShare = false;
++  bool configureCommon (const char *name, uint64_t absoluteOffset, uint64_t size);
+   uint8_t *takeBounce ()
+   {
+     IOLockLock (windowLock);
+@@ -2511,6 +2513,7 @@ public:
+ #endif
+   const char *windowLabel () const { return label; }
+   bool configure (const char *name, uint64_t absoluteOffset, uint64_t size);
++  bool configureShare (const char *name, uint64_t absoluteOffset, uint64_t size);
+   bool start (IOService *provider) override;
+   void free () override;
+   IOReturn doEjectMedia () override { return kIOReturnUnsupported; }
+@@ -2519,16 +2522,23 @@ public:
+   char *getVendorString () override { return const_cast<char *> ("Native"); }
+   char *getProductString () override { return label; }
+   char *getRevisionString () override { return const_cast<char *> ("1.0"); }
+-  char *getAdditionalDeviceInfoString () override { return const_cast<char *> ("UFS LUN 0 userdata window, read-only"); }
+-  IOReturn reportBlockSize (UInt64 *value) override { *value = 512; return kIOReturnSuccess; }
++  char *getAdditionalDeviceInfoString () override {
++    return const_cast<char *> (writableShare ? "UFS LUN 0 share partition, read-write" : "UFS LUN 0 userdata window, read-only");
++  }
++  IOReturn reportBlockSize (UInt64 *value) override { *value = writableShare ? 4096 : 512; return kIOReturnSuccess; }
+   IOReturn reportEjectability (bool *value) override { *value = false; return kIOReturnSuccess; }
+-  IOReturn reportMaxValidBlock (UInt64 *value) override { *value = bytes / 512 - 1; return kIOReturnSuccess; }
++  IOReturn reportMaxValidBlock (UInt64 *value) override {
++    *value = (writableShare ? bytes / 4096 : bytes / 512) - 1; return kIOReturnSuccess;
++  }
+   IOReturn reportMediaState (bool *present, bool *changed) override {
+     *present = online; if (changed) *changed = false; return kIOReturnSuccess;
+   }
+   IOReturn reportRemovability (bool *value) override { *value = false; return kIOReturnSuccess; }
+-  IOReturn reportWriteProtection (bool *value) override { *value = true; return kIOReturnSuccess; }
+-  IOReturn doSynchronizeCache () override { return online ? kIOReturnSuccess : kIOReturnNotReady; }
++  IOReturn reportWriteProtection (bool *value) override { *value = !writableShare; return kIOReturnSuccess; }
++  IOReturn doSynchronizeCache () override {
++    if (!online) return kIOReturnNotReady;
++    return writableShare ? hostSyncCache () : kIOReturnSuccess;
++  }
+   IOReturn doSynchronize (UInt64, UInt64, IOOptionBits) override { return doSynchronizeCache (); }
+   IOReturn getWriteCacheState (bool *value) override { *value = false; return kIOReturnSuccess; }
+   IOReturn setWriteCacheState (bool) override { return kIOReturnUnsupported; }
+@@ -2579,7 +2589,7 @@ static void rootDiagnosticFailure (const char *reason)
+   panic ("%s", gRootDiagnosticText);
+ }
+ 
+-bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint64_t size)
++bool NativeUfsBlock::configureCommon (const char *name, uint64_t absoluteOffset, uint64_t size)
+ {
+   if (!name || !ufsWindowGeometry (absoluteOffset, size)) {
+     return false;
+@@ -2597,6 +2607,15 @@ bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint6
+     }
+     bounceFree |= 1U << k;
+   }
++  return true;
++}
++
++bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint64_t size)
++{
++  writableShare = false;
++  if (!configureCommon (name, absoluteOffset, size)) {
++    return false;
++  }
+ #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+   // Reads are served only after each 4096-byte integrity block verifies against the owner-signed
+   // policy; without a matching policy the device is never published.
+@@ -2606,6 +2625,15 @@ bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint6
+ #endif
+ }
+ 
++bool NativeUfsBlock::configureShare (const char *name, uint64_t absoluteOffset, uint64_t size)
++{
++  if ((size & 4095) || !configureCommon (name, absoluteOffset, size)) {
++    return false;
++  }
++  writableShare = true;
++  return true;
++}
++
+ // Data objects of the root image (version 2 manifest), recorded by startRoot before windows are configured.
+ static RootWindow gRootObject[4];
+ static uint32_t gRootObjects;
+@@ -2913,7 +2941,7 @@ bool NativeUfsBlock::cachedEnvelopeDigest (uint8_t out[48])
+ 
+ bool NativeUfsBlock::authenticatesVolume (const char *uuid, uint8_t *manifestDigest)
+ {
+-  if (!uuid || !online || !verifiedReady) {
++  if (writableShare || !uuid || !online || !verifiedReady) {
+     return false;
+   }
+   static const char hex[] = "0123456789ABCDEF";
+@@ -2945,7 +2973,7 @@ bool NativeUfsBlock::authenticatesVolume (const char *uuid, uint8_t *manifestDig
+ 
+ bool NativeUfsBlock::signedVolumeUuid (char out[37]) const
+ {
+-  if (!verifiedReady) {
++  if (writableShare || !verifiedReady) {
+     return false;
+   }
+   static const char hex[] = "0123456789ABCDEF";
+@@ -3008,6 +3036,55 @@ bool NativeUfsBlock::start (IOService *provider)
+ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 block, UInt64 count,
+                                            IOStorageAttributes *, IOStorageCompletion *completion)
+ {
++  if (writableShare) {
++    if (!buffer || !completion || !completion->action || !count || block >= bytes / 4096 ||
++        count > bytes / 4096 - block || buffer->getLength () < count * 4096) {
++      return kIOReturnBadArgument;
++    }
++    const IODirection dir = buffer->getDirection ();
++    if (dir != kIODirectionIn && dir != kIODirectionOut) {
++      return kIOReturnBadArgument;
++    }
++    if (!online) {
++      return kIOReturnNotReady;
++    }
++    uint8_t *bounce = takeBounce ();
++    IOReturn result = kIOReturnSuccess;
++    uint64_t doneBlocks = 0;
++    uint64_t doneBytes = 0;
++    constexpr uint64_t maxBlocksPerOp = kDataMax / 4096;
++    while (doneBlocks < count) {
++      const uint32_t chunk = static_cast<uint32_t> (
++        (count - doneBlocks > maxBlocksPerOp) ? maxBlocksPerOp : (count - doneBlocks));
++      const uint64_t chunkBytes = static_cast<uint64_t> (chunk) * 4096;
++      const uint64_t lba = absolute / 4096 + block + doneBlocks;
++      if (dir == kIODirectionIn) {
++        result = hostRead4k (0, lba, chunk, bounce);
++        if (result == kIOReturnSuccess && buffer->writeBytes (doneBytes, bounce, chunkBytes) != chunkBytes) {
++          result = kIOReturnIOError;
++        }
++      } else {
++        if (buffer->readBytes (doneBytes, bounce, chunkBytes) != chunkBytes) {
++          result = kIOReturnIOError;
++        } else {
++          result = hostWrite4k (0, lba, chunk, bounce);
++        }
++      }
++      if (result != kIOReturnSuccess) {
++        break;
++      }
++      doneBlocks += chunk;
++      doneBytes += chunkBytes;
++    }
++    giveBounce (bounce);
++    if (dir == kIODirectionIn && result == kIOReturnSuccess) {
++      __atomic_fetch_add (&native_ufs_block_reads, doneBlocks, __ATOMIC_RELAXED);
++    } else if (result != kIOReturnSuccess) {
++      __atomic_fetch_add (&native_ufs_block_failures, 1, __ATOMIC_RELAXED);
++    }
++    completion->action (completion->target, completion->parameter, result, doneBytes);
++    return kIOReturnSuccess;
++  }
+   if (!buffer || !completion || !completion->action || !count || block >= bytes / 512 ||
+       count > bytes / 512 - block || buffer->getLength () < count * 512) {
+     return kIOReturnBadArgument;
+@@ -3199,6 +3276,7 @@ static bool gPendingAttached[4];
+ static char gPendingUuid[4][37];
+ static UfsRootPlan gPublicationPlan;
+ static NativeUfs *gPendingProvider;
++static uint64_t gShareLbaFirst = 0, gShareLbaLast = 0;
+ 
+ static bool mediaWithUuidExists (const char *uuid, NativeUfsBlock *window)
+ {
+@@ -3313,6 +3391,24 @@ static void publishThread (void *, wait_result_t)
+     // dereference it here. The media-failure object is deliberately retained.
+     rootDiagnosticFailure (reason);
+   }
++  else if (gShareLbaFirst && gShareLbaLast >= gShareLbaFirst) {
++    const uint64_t shareBlocks = gShareLbaLast - gShareLbaFirst + 1;
++    if (!hostShareOpen (gShareLbaFirst, shareBlocks)) {
++      IOLog ("NativeUfs: share write window refused (%llu..%llu)\n", gShareLbaFirst, gShareLbaLast);
++    } else if (NativeUfsBlock *share = OSTypeAlloc (NativeUfsBlock)) {
++      bool attached = false;
++      if (!share->init (static_cast<OSDictionary *> (nullptr)) ||
++          !share->configureShare ("share", gShareLbaFirst * 4096ULL, shareBlocks * 4096ULL) ||
++          !(attached = share->attach (gPendingProvider)) ||
++          !share->start (gPendingProvider)) {
++        IOLog ("NativeUfs: share partition publish failed\n");
++        if (attached) share->detach (gPendingProvider);
++        share->release ();
++      } else {
++        IOLog ("NativeUfs: published rw share partition (%llu 4K blocks)\n", shareBlocks);
++      }
++    }
++  }
+   gPendingProvider->release ();  // Balanced with successful thread dispatch.
+ }
+ 
+@@ -3539,6 +3635,8 @@ bool NativeUfs::startRoot (IOService *provider)
+   }
+   gStoreGeometry = { true, layout->userdataFirst, layout->userdataLast, layout->imageBytes, layout->gptEntriesLba,
+                      layout->gptHeaderCrc, layout->gptEntriesCrc, layout->gptEntryCount };
++  gShareLbaFirst = layout->shareFirst;
++  gShareLbaLast = layout->shareLast;
+   gRootObjects = layout->objects;
+   for (unsigned i = 0; i < layout->objects; ++i) gRootObject[i] = layout->object[i];
+   gRootObjectBase = layout->userdataFirst * 4096ULL;
+diff --git a/RootCommands.h b/RootCommands.h
+index a415899..51a59c0 100644
+--- a/RootCommands.h
++++ b/RootCommands.h
+@@ -649,13 +649,19 @@ static IOReturn hostReadRuns (uint8_t lun, const UfsReadRun *runs, unsigned coun
+ // The only place this driver writes. At most two windows of 4096-byte LBAs on LUN 0 (the Data store and the diagnostic log),
+ // each opened once by its integration after it has proved that the window lies inside the userdata partition and clear of the
+ // root image; every write is checked against them again here, so nothing outside them can be written even if a caller is wrong.
+-static bool gStoreOpen = false, gLogOpen = false;
+-static uint64_t gStoreFirst = 0, gStoreBlocks = 0, gLogFirst = 0, gLogBlocks = 0;
++static bool gStoreOpen = false, gLogOpen = false, gShareOpen = false;
++static uint64_t gStoreFirst = 0, gStoreBlocks = 0, gLogFirst = 0, gLogBlocks = 0, gShareFirst = 0, gShareBlocks = 0;
++
++static bool hostWindowsOverlap (uint64_t aFirst, uint64_t aBlocks, uint64_t bFirst, uint64_t bBlocks)
++{
++  return aFirst < bFirst + bBlocks && bFirst < aFirst + aBlocks;
++}
+ 
+ static bool hostLogOpen (uint64_t first, uint64_t blocks)
+ {
+   if (gLogOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
+-  if (gStoreOpen && first < gStoreFirst + gStoreBlocks && gStoreFirst < first + blocks) return false;
++  if (gStoreOpen && hostWindowsOverlap (first, blocks, gStoreFirst, gStoreBlocks)) return false;
++  if (gShareOpen && hostWindowsOverlap (first, blocks, gShareFirst, gShareBlocks)) return false;
+   gLogFirst = first;
+   gLogBlocks = blocks;
+   gLogOpen = true;
+@@ -665,19 +671,32 @@ static bool hostLogOpen (uint64_t first, uint64_t blocks)
+ static bool hostInWindow (uint64_t lba, uint32_t blocks)
+ {
+   if (gStoreOpen && lba >= gStoreFirst && lba - gStoreFirst < gStoreBlocks && blocks <= gStoreBlocks - (lba - gStoreFirst)) return true;
+-  return gLogOpen && lba >= gLogFirst && lba - gLogFirst < gLogBlocks && blocks <= gLogBlocks - (lba - gLogFirst);
++  if (gLogOpen && lba >= gLogFirst && lba - gLogFirst < gLogBlocks && blocks <= gLogBlocks - (lba - gLogFirst)) return true;
++  return gShareOpen && lba >= gShareFirst && lba - gShareFirst < gShareBlocks && blocks <= gShareBlocks - (lba - gShareFirst);
+ }
+ 
+ static bool hostStoreOpen (uint64_t first, uint64_t blocks)
+ {
+   if (gStoreOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
+-  if (gLogOpen && first < gLogFirst + gLogBlocks && gLogFirst < first + blocks) return false;
++  if (gLogOpen && hostWindowsOverlap (first, blocks, gLogFirst, gLogBlocks)) return false;
++  if (gShareOpen && hostWindowsOverlap (first, blocks, gShareFirst, gShareBlocks)) return false;
+   gStoreFirst = first;
+   gStoreBlocks = blocks;
+   gStoreOpen = true;
+   return true;
+ }
+ 
++static bool hostShareOpen (uint64_t first, uint64_t blocks)
++{
++  if (gShareOpen || !blocks || first > 0xffffffffULL || blocks > 0xffffffffULL - first) return false;
++  if (gStoreOpen && hostWindowsOverlap (first, blocks, gStoreFirst, gStoreBlocks)) return false;
++  if (gLogOpen && hostWindowsOverlap (first, blocks, gLogFirst, gLogBlocks)) return false;
++  gShareFirst = first;
++  gShareBlocks = blocks;
++  gShareOpen = true;
++  return true;
++}
++
+ // WRITE(10) of `blocks` 4096-byte blocks from src to lba on LUN 0; iterative (no kernel-stack PRD array or recursion).
+ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const void *src, bool fua = false)
+ {
+@@ -718,7 +737,7 @@ static IOReturn hostWrite4k (uint8_t lun, uint64_t lba, uint32_t blocks, const v
+ // SYNCHRONIZE CACHE(10) for the whole LUN: every write that completed before this call is on the medium when it returns.
+ static IOReturn hostSyncCache (void)
+ {
+-  if (!gHost.ready || (!gStoreOpen && !gLogOpen)) return kIOReturnNotReady;
++  if (!gHost.ready || (!gStoreOpen && !gLogOpen && !gShareOpen)) return kIOReturnNotReady;
+   bool pooled;
+   const UfsSlot slot = hostSlotTake (&pooled);
+   uint8_t cdb[10] = { 0x35 };
+diff --git a/RootLayout.h b/RootLayout.h
+index 82851d6..66c5ed1 100644
+--- a/RootLayout.h
++++ b/RootLayout.h
+@@ -11,6 +11,7 @@ struct RootWindow {
+ 
+ struct RootLayout {
+   uint64_t userdataFirst, userdataLast;   // 4096-byte LBAs on LUN 0
++  uint64_t shareFirst, shareLast;         // optional 4096-byte LBAs of PARTLABEL=share
+   uint64_t imageBytes;                    // size of the flashed root image from the manifest (0 when none)
+   uint64_t gptEntriesLba;                 // GPT facts recorded for the persistent store's before/after comparison
+   uint32_t gptHeaderCrc, gptEntriesCrc, gptEntryCount;
+@@ -105,8 +106,9 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     *why = "GPT entries CRC";
+     return false;
+   }
+-  static const char wanted[] = "userdata";
+-  bool found = false;
++  static const char wanted[] = "macos";
++  static const char wantedShare[] = "share";
++  bool found = false, foundShare = false;
+   for (uint32_t index = 0; index < count; index++) {
+     const uint8_t *entry = gScratch + index * 128;
+     if (!rootEntryUsed (entry)) continue;
+@@ -131,16 +133,32 @@ static bool findRootLayout (RootLayout *layout, const char **why)
+     }
+     if (match) {
+       if (found) {
+-        *why = "duplicate userdata partition";
++        *why = "duplicate macos partition";
+         return false;
+       }
+-      layout->userdataFirst = le64 (entry + 32);
+-      layout->userdataLast = le64 (entry + 40);
++      layout->userdataFirst = entryFirst;
++      layout->userdataLast = entryLast;
+       found = true;
+     }
++    bool matchShare = true;
++    for (unsigned c = 0; c < sizeof (wantedShare); c++) {
++      if (entry[56 + 2 * c] != static_cast<uint8_t> (wantedShare[c]) || entry[57 + 2 * c] != 0) {
++        matchShare = false;
++        break;
++      }
++    }
++    if (matchShare) {
++      if (foundShare) {
++        *why = "duplicate share partition";
++        return false;
++      }
++      layout->shareFirst = entryFirst;
++      layout->shareLast = entryLast;
++      foundShare = true;
++    }
+   }
+   if (!found || layout->userdataLast < layout->userdataFirst) {
+-    *why = "no userdata partition";
++    *why = "no macos partition";
+     return false;
+   }
+   gRootDiagnostic.first = layout->userdataFirst;
+diff --git a/tests/RootCommands.cpp b/tests/RootCommands.cpp
+index b11b465..09385dd 100644
+--- a/tests/RootCommands.cpp
++++ b/tests/RootCommands.cpp
+@@ -342,6 +342,27 @@ int main()
+       assert(ufs_test_read(0, 1, 8, out.data())==0 && !ufs_test_poisoned());
+     }
+   }
++  // Share partition write fence: disjoint from store and log, allows writes only inside share.
++  {
++    reset();
++    std::vector<uint8_t> sdata(4096, 0x3c);
++    assert(ufs_test_sync() == kIOReturnNotReady);
++    assert(ufs_test_store_open(100, 64) == 1);
++    assert(ufs_test_log_open(200, 16) == 1);
++    assert(ufs_test_share_open(150, 32) == 0);   // overlaps store [100..164)
++    assert(ufs_test_share_open(210, 16) == 0);   // overlaps log [200..216)
++    assert(ufs_test_share_open(0, 0) == 0);
++    assert(ufs_test_share_open(300, 32) == 1);
++    assert(ufs_test_share_open(400, 8) == 0);    // single share window only
++    assert(ufs_test_write(0, 299, 1, sdata.data()) == kIOReturnBadArgument);
++    assert(ufs_test_write(0, 332, 1, sdata.data()) == kIOReturnBadArgument);
++    assert(ufs_test_write(0, 300, 1, sdata.data()) == 0 && written == sdata);
++    reset();
++    assert(ufs_test_share_open(500, 16) == 1);
++    assert(ufs_test_sync() == 0);                // sync allowed with only share open
++    assert(ufs_test_store_open(505, 8) == 0);    // store cannot overlap share
++    assert(ufs_test_log_open(505, 8) == 0);      // log cannot overlap share
++  }
+   puts("PASS: command slots: per-slot entry, descriptor, tag and data; pool; busy and task-set-full retries; panic slot; one-slot fallback");
+-  puts("PASS: actual command/queue path; malformed DMA responses, bounds, short reads, sense, quarantine, queue refusal, full-width DMA, and non-quarantining RPMB");
++  puts("PASS: actual command/queue path; malformed DMA responses, bounds, short reads, sense, share write fence, quarantine, queue refusal, full-width DMA, and non-quarantining RPMB");
+ }
+diff --git a/tests/RootCommandsBridge.cpp b/tests/RootCommandsBridge.cpp
+index b573b45..c515a51 100644
+--- a/tests/RootCommandsBridge.cpp
++++ b/tests/RootCommandsBridge.cpp
+@@ -62,7 +62,7 @@ extern "C" {
+ void ufs_test_reset(Callback cb, uint64_t physical) {
+   callback=cb; memset(memory,0,sizeof(memory));
+   gHost={memory,physical,true,false,0,nullptr}; gRootDiagnostic=UfsRootDiagnostics{};
+-  gStoreOpen=gLogOpen=false; gStoreFirst=gStoreBlocks=gLogFirst=gLogBlocks=0;
++  gStoreOpen=gLogOpen=gShareOpen=false; gStoreFirst=gStoreBlocks=gLogFirst=gLogBlocks=gShareFirst=gShareBlocks=0;
+   hostSlotGeometryRegionA(kRegionSlots); hostSlotsInit(kRegionSlots,nullptr); gHostPanic=false; gOutstanding=0;
+   gUfsCoherent=false; gRpmbState=0;
+ }
+@@ -90,6 +90,7 @@ uint32_t ufs_test_read(uint8_t lun,uint64_t lba,uint32_t blocks,void *out) { ret
+ uint32_t ufs_test_read_runs(uint8_t lun,const UfsReadRun *runs,unsigned count) { return hostReadRuns(lun,runs,count); }
+ uint32_t ufs_test_store_open(uint64_t first,uint64_t blocks) { return hostStoreOpen(first,blocks) ? 1 : 0; }
+ uint32_t ufs_test_log_open(uint64_t first,uint64_t blocks) { return hostLogOpen(first,blocks) ? 1 : 0; }
++uint32_t ufs_test_share_open(uint64_t first,uint64_t blocks) { return hostShareOpen(first,blocks) ? 1 : 0; }
+ uint32_t ufs_test_write(uint8_t lun,uint64_t lba,uint32_t blocks,const void *src) { return hostWrite4k(lun,lba,blocks,src); }
+ uint32_t ufs_test_sync() { return hostSyncCache(); }
+ uint32_t ufs_test_nop() {
+diff --git a/tests/RootLayout.cpp b/tests/RootLayout.cpp
+index 37fc89d..ec0ba28 100644
+--- a/tests/RootLayout.cpp
++++ b/tests/RootLayout.cpp
+@@ -39,7 +39,7 @@ static void fixture() {
+   put64(header+24,1);put64(header+32,511);put64(header+40,6);put64(header+48,506);
+   put64(header+72,2);put32(header+80,32);put32(header+84,128);
+   entries[0]=1; entries[16]=2;put64(entries+32,8);put64(entries+40,506);
+-  for(unsigned i=0;i<8;++i)entries[56+2*i]="userdata"[i];
++  for(unsigned i=0;i<5;++i)entries[56+2*i]="macos"[i];
+   memcpy(manifest,"SHNGROOT",8);put32(manifest+8,1);put32(manifest+12,2);put64(manifest+16,65536);
+   for(unsigned i=0;i<2;++i) {
+     uint8_t *e=manifest+24+i*128;strcpy(reinterpret_cast<char *>(e),i?"SystemOS":"OS");
+@@ -50,7 +50,7 @@ static void fixture() {
+ static void expect(const std::function<void()> &change,bool gpt,uint32_t status,bool rehash=true) {
+   fixture();change();if(rehash)checksums();RootLayout layout;const char *why=nullptr;
+   bool result=findRootLayout(&layout,&why);
+-  assert(result==gpt);if(gpt)assert(layout.manifestStatus==status);
++  assert(reads>0);assert(result==gpt);if(gpt)assert(layout.manifestStatus==status);
+   if(!result || status)assert(layout.windows==0);
+ }
+ int main(int argc,char **argv) {
+@@ -121,5 +121,54 @@ int main(int argc,char **argv) {
+     printf("PASS: existing root image's 4096-byte manifest, OS=%llu SystemOS=%llu; synthetic GPT uses recorded geometry, no full-image rehash\n",
+            (unsigned long long)layout.window[0].size,(unsigned long long)layout.window[1].size);
+   }
+-  puts("PASS: GPT CRC/geometry/partition faults, manifest hashes/names/attributes/overlap/overflow, version 2 objects, 2048 bounded mutations");
++  // PARTLABEL=macos + optional PARTLABEL=share partitioning rules.
++  expect([&]{
++    uint8_t *e = entries + 128;
++    memset(e, 0, 128);
++    e[0] = 2; e[16] = 3;
++    put64(e + 32, 200); put64(e + 40, 300);
++    put64(entries + 32, 8); put64(entries + 40, 199);
++    for (unsigned i = 0; i < 5; ++i) e[56 + 2 * i] = "share"[i];
++  }, true, 0);
++  {
++    fixture();
++    uint8_t *e = entries + 128;
++    memset(e, 0, 128);
++    e[0] = 2; e[16] = 3;
++    put64(entries + 32, 8); put64(entries + 40, 199);
++    put64(e + 32, 200); put64(e + 40, 300);
++    for (unsigned i = 0; i < 5; ++i) e[56 + 2 * i] = "share"[i];
++    checksums();
++    RootLayout l; const char *w = nullptr;
++    assert(findRootLayout(&l, &w) && l.manifestStatus == 0 && l.userdataFirst == 8 && l.userdataLast == 199 &&
++           l.shareFirst == 200 && l.shareLast == 300);
++  }
++  // Absent share leaves shareFirst/shareLast zero.
++  {
++    fixture(); RootLayout l; const char *w = nullptr;
++    assert(findRootLayout(&l, &w) && l.shareFirst == 0 && l.shareLast == 0);
++  }
++  // Old "userdata" name is no longer accepted as the macOS root partition.
++  expect([&]{
++    memset(entries + 56, 0, 72);
++    for (unsigned i = 0; i < 8; ++i) entries[56 + 2 * i] = "userdata"[i];
++  }, false, 0);
++  // Duplicate share rejected.
++  expect([&]{
++    put64(entries + 32, 8); put64(entries + 40, 99);
++    for (unsigned slot : {1U, 2U}) {
++      uint8_t *e = entries + slot * 128;
++      memset(e, 0, 128); e[0] = 2; e[16] = uint8_t(3 + slot);
++      put64(e + 32, 100ULL * slot); put64(e + 40, 100ULL * slot + 50);
++      for (unsigned i = 0; i < 5; ++i) e[56 + 2 * i] = "share"[i];
++    }
++  }, false, 0);
++  // Overlapping share rejected.
++  expect([&]{
++    uint8_t *e = entries + 128;
++    memset(e, 0, 128); e[0] = 2; e[16] = 3;
++    put64(e + 32, 200); put64(e + 40, 300);
++    for (unsigned i = 0; i < 5; ++i) e[56 + 2 * i] = "share"[i];
++  }, false, 0);
++  puts("PASS: GPT CRC/geometry/partition faults, macos+share lookup, manifest hashes/names/attributes/overlap/overflow, version 2 objects, 2048 bounded mutations");
+ }

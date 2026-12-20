@@ -1,0 +1,108 @@
+diff --git a/MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDisk.c b/MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDisk.c
+index 78fc520..422629d 100644
+--- a/MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDisk.c
++++ b/MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDisk.c
+@@ -3569,6 +3569,9 @@ ScsiDiskReadSectors (
+   } else {
+     MaxBlock = 0xFFFFFFFF;
+   }
++  if (BlockSize != 0 && MaxBlock > (0x200000U / BlockSize)) {
++    MaxBlock = 0x200000U / BlockSize;
++  }
+ 
+   PtrBuffer = Buffer;
+ 
+@@ -3734,6 +3737,9 @@ ScsiDiskWriteSectors (
+   } else {
+     MaxBlock = 0xFFFFFFFF;
+   }
++  if (BlockSize != 0 && MaxBlock > (0x200000U / BlockSize)) {
++    MaxBlock = 0x200000U / BlockSize;
++  }
+ 
+   PtrBuffer = Buffer;
+ 
+@@ -3918,6 +3924,9 @@ ScsiDiskAsyncReadSectors (
+   } else {
+     MaxBlock = 0xFFFFFFFF;
+   }
++  if (BlockSize != 0 && MaxBlock > (0x200000U / BlockSize)) {
++    MaxBlock = 0x200000U / BlockSize;
++  }
+ 
+   PtrBuffer = Buffer;
+ 
+@@ -4136,6 +4145,9 @@ ScsiDiskAsyncWriteSectors (
+   } else {
+     MaxBlock = 0xFFFFFFFF;
+   }
++  if (BlockSize != 0 && MaxBlock > (0x200000U / BlockSize)) {
++    MaxBlock = 0x200000U / BlockSize;
++  }
+ 
+   PtrBuffer = Buffer;
+ 
+diff --git a/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThru.c b/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThru.c
+index 14fc5e6..71142e6 100644
+--- a/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThru.c
++++ b/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThru.c
+@@ -927,10 +927,27 @@ UfsPassThruDriverBindingStart (
+     goto Error;
+   }
+ 
+-  Status = UfsFinishDeviceInitialization (Private);
+-  if (EFI_ERROR (Status)) {
+-    DEBUG ((DEBUG_ERROR, "Device failed to finish initialization, Status = %r\n", Status));
+-    goto Error;
++  if ((mUfsHcPlatform == NULL) || !mUfsHcPlatform->SkipLinkStartup) {
++    Status = UfsFinishDeviceInitialization (Private);
++    if (EFI_ERROR (Status)) {
++      DEBUG ((DEBUG_ERROR, "Device failed to finish initialization, Status = %r\n", Status));
++      goto Error;
++    }
++  } else {
++    /* ABL leaves UFS 4.0 in UFS-Sleep/PowerDown on ExitBootServices; wake to UFS-Active via SSU to WLUN 0xD0! */
++    EFI_EXT_SCSI_PASS_THRU_SCSI_REQUEST_PACKET SsuPkt;
++    UINT8 SsuCdb[6] = { 0x1B, 0x00, 0x00, 0x00, 0x10, 0x00 };
++    UINT8 SsuSense[32];
++    ZeroMem (&SsuPkt, sizeof (SsuPkt));
++    ZeroMem (SsuSense, sizeof (SsuSense));
++    SsuPkt.Timeout         = UFS_TIMEOUT;
++    SsuPkt.Cdb             = SsuCdb;
++    SsuPkt.CdbLength       = sizeof (SsuCdb);
++    SsuPkt.DataDirection   = EFI_EXT_SCSI_DATA_DIRECTION_READ;
++    SsuPkt.SenseData       = SsuSense;
++    SsuPkt.SenseDataLength = sizeof (SsuSense);
++    Status = UfsExecScsiCmds (Private, UFS_WLUN_UFS_DEV, &SsuPkt, NULL);
++    DEBUG ((DEBUG_ERROR, "UfsPassThru: SSU(Active, 0xD0) -> %r TargetSt=%x SK=%x ASC=%x\n", Status, SsuPkt.TargetStatus, SsuSense[2], SsuSense[12]));
+   }
+ 
+   if ((mUfsHcPlatform != NULL) &&
+diff --git a/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruHci.c b/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruHci.c
+index c1b71ff..e17a340 100644
+--- a/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruHci.c
++++ b/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruHci.c
+@@ -349,11 +349,11 @@ UfsInitCommandUpiu (
+   // Task attribute is hard-coded to Ordered.
+   //
+   if (DataDirection == UfsDataIn) {
+-    Flags = BIT0 | BIT6;
++    Flags = BIT6;
+   } else if (DataDirection == UfsDataOut) {
+-    Flags = BIT0 | BIT5;
++    Flags = BIT5;
+   } else {
+-    Flags = BIT0;
++    Flags = 0;
+   }
+ 
+   //
+@@ -1604,7 +1604,7 @@ UfsExecScsiCmds (
+   //
+   Packet->TargetStatus = Response->Status;
+   if (Response->Response != 0) {
+-    DEBUG ((DEBUG_ERROR, "UfsExecScsiCmds() fails with Target Failure\n"));
++    DEBUG ((DEBUG_ERROR, "UfsExecScsiCmds() TargetFail LUN=%x CDB0=%x OCS=%x Resp=%x St=%x\n", Lun, ((UINT8 *)Packet->Cdb)[0], TransReq->Trd->Ocs, Response->Response, Response->Status));
+     Status = EFI_DEVICE_ERROR;
+     goto Exit;
+   }
