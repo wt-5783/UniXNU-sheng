@@ -7,6 +7,7 @@ set -euo pipefail
 UPSTREAM_REPO="${UPSTREAM_REPO:-UniXNU/UniXNU-sheng}"
 FORK_REPO="${GITHUB_REPOSITORY:-wt-5783/UniXNU-sheng}"
 HAS_SYNC_TOKEN="${HAS_SYNC_TOKEN:-false}"
+EVENT_NAME="${EVENT_NAME:-}"
 DISPATCH_PACKAGE="${DISPATCH_PACKAGE:-true}"
 FORCE_BUILD="${FORCE_BUILD:-false}"
 DRY_RUN="${DRY_RUN:-false}"
@@ -120,6 +121,109 @@ if { [ "$MERGED" = "true" ] && [ "$DISPATCH_PACKAGE" = "true" ]; } || [ "$FORCE_
   if (( running )); then
     echo "  ℹ️  已有进行中的 package.yml 构建，本次不重复触发。"
   else
+    if [ "$FORCE_BUILD" != "true" ]; then
+      REPO="$FORK_REPO" DOWNSTREAM_WF="package.yml" SYNC_WF="sync-upstream.yml" \
+        CUR_HEAD="$(git rev-parse HEAD)" MAX_HEAD_FAILS=2 MAX_CONSECUTIVE_FAILS=2 \
+        EVENT_NAME="$EVENT_NAME" python3 - <<'PY'
+import json, os, subprocess, sys
+
+repo = os.environ["REPO"]
+downstream_wf = os.environ["DOWNSTREAM_WF"]
+sync_wf = os.environ["SYNC_WF"]
+cur_head = os.environ["CUR_HEAD"]
+max_head_fails = int(os.environ["MAX_HEAD_FAILS"])
+max_consecutive_fails = int(os.environ["MAX_CONSECUTIVE_FAILS"])
+event_name = os.environ.get("EVENT_NAME", "")
+summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+
+log_out = subprocess.check_output(
+    ["git", "log", "--first-parent", "-n", "20", "--format=%H\t%an"], text=True
+)
+valid_shas = set()
+found_human = False
+for line in log_out.splitlines():
+    if not line.strip():
+        continue
+    c_sha, author = line.split("\t", 1)
+    valid_shas.add(c_sha)
+    if author != "github-actions[bot]" and not author.endswith("[bot]"):
+        found_human = True
+        break
+
+runs = json.loads(
+    subprocess.check_output(
+        ["gh", "api", f"repos/{repo}/actions/workflows/{downstream_wf}/runs?branch=main&per_page=20"],
+        text=True,
+    )
+).get("workflow_runs", [])
+
+fails_on_head = 0
+consecutive_fails = 0
+head_streak_open = True
+for r in runs:
+    if r.get("status") != "completed":
+        continue
+    r_sha = r.get("head_sha")
+    if found_human and r_sha not in valid_shas:
+        break
+    conc = r.get("conclusion")
+    if conc == "success":
+        break
+    if conc in ("cancelled", "skipped", "neutral", None):
+        continue
+    if conc in ("failure", "timed_out", "startup_failure"):
+        consecutive_fails += 1
+        if r_sha == cur_head and head_streak_open:
+            fails_on_head += 1
+        else:
+            head_streak_open = False
+
+if fails_on_head >= max_head_fails or consecutive_fails >= max_consecutive_fails:
+    if event_name == "schedule":
+        subprocess.check_call(
+            ["gh", "api", "-X", "PUT", f"repos/{repo}/actions/workflows/{sync_wf}/disable"]
+        )
+        msg = (
+            f"Downstream {downstream_wf} hit circuit breaker "
+            f"(same-commit failures: {fails_on_head}/{max_head_fails}, "
+            f"consecutive failures: {consecutive_fails}/{max_consecutive_fails}). "
+            f"Refusing to dispatch another build and automatically disabled {sync_wf}."
+        )
+        print(f"::error::{msg}")
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as f:
+                f.write(
+                    f"### ⛔ 下游构建连续失败，已熔断暂停自动同步\n"
+                    f"- `{downstream_wf}` 近期失败统计：同提交连续失败 **{fails_on_head}/{max_head_fails}**，累计连续失败 **{consecutive_fails}/{max_consecutive_fails}**。\n"
+                    f"- 为避免重复浪费 CI 资源与邮件刷屏，已拒绝继续触发打包并自动禁用 `{sync_wf}`。\n"
+                    f"- 修复问题后，推送修复提交（自动清零计数）或手动成功运行一次 `{downstream_wf}`（亦可在 `Sync Upstream` 中勾选 `force_build` 强制触发一次），然后恢复定时同步：\n"
+                    f"```bash\ngh workflow enable {sync_wf} -R {repo}\n```\n"
+                )
+    else:
+        msg = (
+            f"Downstream {downstream_wf} hit circuit breaker "
+            f"(same-commit failures: {fails_on_head}/{max_head_fails}, "
+            f"consecutive failures: {consecutive_fails}/{max_consecutive_fails}). "
+            f"Refusing to dispatch. Push a fix commit or re-run with force_build=true."
+        )
+        print(f"::error::{msg}")
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as f:
+                f.write(
+                    f"### ⛔ 下游构建连续失败，本次拦截派发\n"
+                    f"- `{downstream_wf}` 同提交失败 **{fails_on_head}/{max_head_fails}**，累计连续失败 **{consecutive_fails}/{max_consecutive_fails}**。\n"
+                    f"- 手动触发不会禁用 `{sync_wf}`；如已修复外部问题，请勾选 `force_build=true` 重试，或直接推送修复提交。\n"
+                )
+    sys.exit(1)
+
+print(
+    f"Downstream {downstream_wf} circuit breaker OK "
+    f"(same-commit: {fails_on_head}/{max_head_fails}, consecutive: {consecutive_fails}/{max_consecutive_fails})."
+)
+PY
+    else
+      echo "  ⚠️ 已手动勾选 force_build=true，跳过下游失败熔断拦截。"
+    fi
     gh workflow run package.yml -R "$FORK_REPO" --ref main \
       -f os=macos -f page_size=16k -f ram=12gb -f init_data=false
     echo "  ✔ 已触发 package.yml (macos / 16k / 12gb / init_data=false)。"

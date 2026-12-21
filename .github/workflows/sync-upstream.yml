@@ -47,6 +47,116 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
+          EVENT_NAME: ${{ github.event_name }}
           DISPATCH_PACKAGE: ${{ github.event_name != 'workflow_dispatch' || inputs.dispatch_package }}
           FORCE_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force_build }}
         run: bash scripts/sync-upstream.sh
+
+  circuit-breaker:
+    name: Auto-pause on consecutive failures
+    needs: [sync]
+    if: ${{ always() && github.event_name == 'schedule' && needs.sync.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Check consecutive failure streak and auto-pause workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_FILE: sync-upstream.yml
+          BRANCH: ${{ github.ref_name }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          MAX_FAILURES: '2'
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+
+          repo = os.environ["REPO"]
+          wf = os.environ["WORKFLOW_FILE"]
+          branch = os.environ["BRANCH"]
+          cur_id = int(os.environ["CURRENT_RUN_ID"])
+          max_fails = int(os.environ["MAX_FAILURES"])
+
+          def gh_json(endpoint):
+              return json.loads(subprocess.check_output(["gh", "api", endpoint], text=True))
+
+          def is_bot_commit(c):
+              author = c.get("author") or {}
+              c_author = (c.get("commit") or {}).get("author") or {}
+              login = author.get("login") or ""
+              name = c_author.get("name") or ""
+              return (
+                  author.get("type") == "Bot"
+                  or login.endswith("[bot]")
+                  or name == "github-actions[bot]"
+              )
+
+          wf_state = gh_json(f"repos/{repo}/actions/workflows/{wf}").get("state")
+          if wf_state != "active":
+              print(f"Workflow {wf} is already non-active (state={wf_state}); skipping.")
+              sys.exit(0)
+
+          # Follow first-parent commits on branch until the latest human commit
+          commits = gh_json(f"repos/{repo}/commits?sha={branch}&per_page=30")
+          by_sha = {c["sha"]: c for c in commits}
+          valid_shas = set()
+          found_human = False
+          sha = commits[0]["sha"] if commits else None
+          for _ in range(15):
+              if not sha:
+                  break
+              c = by_sha.get(sha)
+              if c is None:
+                  c = gh_json(f"repos/{repo}/commits/{sha}")
+                  by_sha[sha] = c
+              valid_shas.add(sha)
+              if not is_bot_commit(c):
+                  found_human = True
+                  break
+              parents = c.get("parents") or []
+              sha = parents[0]["sha"] if parents else None
+
+          runs = gh_json(f"repos/{repo}/actions/workflows/{wf}/runs?branch={branch}&per_page=20").get("workflow_runs", [])
+          prior_fails = 0
+          for r in runs:
+              if r.get("id") == cur_id or r.get("status") != "completed":
+                  continue
+              if found_human and r.get("head_sha") not in valid_shas:
+                  break
+              conc = r.get("conclusion")
+              if conc == "success":
+                  break
+              if conc in ("cancelled", "skipped", "neutral", None):
+                  continue
+              if conc in ("failure", "timed_out", "startup_failure") and r.get("event") == "schedule":
+                  prior_fails += 1
+
+          total_fails = prior_fails + 1
+          print(f"Consecutive scheduled failures since latest human commit: {total_fails}/{max_fails}")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if total_fails >= max_fails:
+              subprocess.check_call(["gh", "api", "-X", "PUT", f"repos/{repo}/actions/workflows/{wf}/disable"])
+              msg = (
+                  f"Workflow {wf} failed {total_fails} consecutive scheduled runs (limit: {max_fails}) "
+                  f"and has been automatically disabled. Fix the issue and re-enable it via "
+                  f"`gh workflow enable {wf} -R {repo}` or GitHub Actions UI."
+              )
+              print(f"::warning::{msg}")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as f:
+                      f.write(
+                          f"### ⛔ 自动同步已熔断暂停 ({total_fails}/{max_fails})\n"
+                          f"- 工作流 `{wf}` 在分支 `{branch}` 上已连续定时失败 **{total_fails}** 次（阈值：{max_fails}），已自动禁用以停止重复报错。\n"
+                          f"- 问题解决后，执行以下命令或在 GitHub Actions 页面点击 **Enable workflow** 恢复：\n"
+                          f"```bash\ngh workflow enable {wf} -R {repo}\n```\n"
+                      )
+          elif summary_path:
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write(
+                      f"### ⚠️ 定时失败计数 ({total_fails}/{max_fails})\n"
+                      f"- 工作流 `{wf}` 当前连续定时失败 **{total_fails}/{max_fails}** 次；达到 {max_fails} 次后将自动暂停定时同步。\n"
+                  )
+          PY
