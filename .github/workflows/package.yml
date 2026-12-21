@@ -30,7 +30,7 @@ on:
       init_data:
         description: "Create a NEW installation seed if no saved seed exists (macos / iPadOS 27)"
         type: boolean
-        default: true
+        default: false
       data_size_gib:
         description: "Optional Data partition size in GiB (empty: board.toml default)"
         type: string
