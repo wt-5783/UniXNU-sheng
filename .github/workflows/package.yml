@@ -220,7 +220,17 @@ jobs:
             # Homebrew dropped x86_64 macOS 26 bottles; reuse preinstalled llvm@20, cmake, ninja,
             # pkgconf, zstd, openssl@3, rustup and install only small/prebuilt tools + standalone lld.
             HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
-              brew install dtc mtools bison unifdef blacktop/tap/ipsw
+              brew install dtc mtools bison unifdef blacktop/tap/ipsw lld@20
+            GLSLANG_DIR="$(pwd)/glslang-prebuilt"
+            mkdir -p "$GLSLANG_DIR"
+            curl -fsSL "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz" \
+              -o "$GLSLANG_DIR/glslang.tar.gz"
+            echo "acda3719606175cb4617ef6b510ddf5048d46b9106c7c4482c377b176cb43972  $GLSLANG_DIR/glslang.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$GLSLANG_DIR/glslang.tar.gz" -C "$GLSLANG_DIR"
+            rm -f "$GLSLANG_DIR/glslang.tar.gz"
+            export PATH="$GLSLANG_DIR/bin:$PATH"
+            echo "$GLSLANG_DIR/bin" >> "$GITHUB_PATH"
+            glslangValidator --version
             LLVM_PREFIX=$(brew --prefix llvm@20)
             [ -x "$LLVM_PREFIX/bin/clang" ] || { echo "Missing preinstalled llvm@20 at $LLVM_PREFIX" >&2; exit 1; }
             LLD_DIR="$(pwd)/lld-prebuilt"
@@ -301,7 +311,7 @@ jobs:
           # Fail fast, naming the tool, before building.
           ok=1
           for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
-                   mformat mcopy ipsw unifdef zstd; do
+                   mformat mcopy ipsw unifdef zstd glslangValidator; do
             command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
           done
           for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
