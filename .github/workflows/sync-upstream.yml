@@ -2,8 +2,8 @@ name: Sync Upstream
 
 on:
   schedule:
-    # 每天 UTC 01:37（北京时间 09:37）自动同步上游 UniXNU/UniXNU-sheng 并校验多系统补丁
-    - cron: '37 1 * * *'
+    # 每天 UTC 01:17（北京时间 09:17）自动同步上游 UniXNU/UniXNU-sheng 并校验多系统补丁
+    - cron: '17 1 * * *'
   workflow_dispatch:
     inputs:
       dispatch_package:

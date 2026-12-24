@@ -80,10 +80,72 @@ else
   fi
 
   if ! git merge --no-ff --no-commit "$sha"; then
+    # 自动处理已知的 board.toml kernel_args 冲突：仅当冲突块中我方相对 base 仅改了 uefi-watchdog=1 -> 0 时，
+    # 采纳上游新增参数与注释并保留 uefi-watchdog=0，绝不盲目覆盖其他冲突。
+    if git diff --name-only --diff-filter=U | grep -Fxq "board.toml"; then
+      if python3 - "$REPO_ROOT/board.toml" "$base" <<'PY'
+import re, subprocess, sys
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
+
+path, base = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read()
+base_text = subprocess.check_output(["git", "show", f"{base}:board.toml"], text=True)
+
+base_kargs = [
+    l for l in base_text.splitlines()
+    if l.startswith('"kernel_args" = ') and '"uefi-watchdog=1"' in l
+]
+if len(base_kargs) != 1:
+    sys.exit(1)
+expected_ours = base_kargs[0].replace('"uefi-watchdog=1"', '"uefi-watchdog=0"')
+
+pat = re.compile(r"<<<<<<< [^\n]*\n(.*?)\n=======\n(.*?)\n>>>>>>> [^\n]*", re.S)
+matches = list(pat.finditer(text))
+if not matches:
+    sys.exit(1)
+
+def resolve_block(m):
+    ours = m.group(1)
+    theirs = m.group(2)
+    # 仅允许 ours 是单行 kernel_args（且严格等于 base 替换 uefi-watchdog=0 后的结果），
+    # 且 theirs 含上游新注释/新 kernel_args（其中含 uefi-watchdog=1）。
+    if ours.strip() != expected_ours:
+        raise ValueError("ours block differs from known uefi-watchdog=0 override")
+    t_lines = theirs.splitlines()
+    k_idx = [i for i, l in enumerate(t_lines) if l.startswith('"kernel_args" = ')]
+    if len(k_idx) != 1 or '"uefi-watchdog=1"' not in t_lines[k_idx[0]]:
+        raise ValueError("theirs block missing expected kernel_args with uefi-watchdog=1")
+    t_lines[k_idx[0]] = t_lines[k_idx[0]].replace('"uefi-watchdog=1"', '"uefi-watchdog=0"')
+    return "\n".join(t_lines)
+
+try:
+    resolved = pat.sub(resolve_block, text)
+except ValueError as exc:
+    print(f"board.toml conflict not auto-resolvable: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+if "<<<<<<<" in resolved or "=======" in resolved or ">>>>>>>" in resolved:
+    sys.exit(1)
+if tomllib is not None:
+    tomllib.loads(resolved)
+with open(path, "w", encoding="utf-8") as f:
+    f.write(resolved)
+print("  ✔ 已自动解决 board.toml kernel_args 冲突（合并上游新参数并保留 uefi-watchdog=0）。")
+PY
+      then
+        git add board.toml
+      fi
+    fi
+
     conflicts="$(git diff --name-only --diff-filter=U || true)"
-    git merge --abort || true
-    echo "::error::合并上游 ${short} 发生冲突：${conflicts}"
-    exit 1
+    if [ -n "$conflicts" ]; then
+      git merge --abort || true
+      echo "::error::合并上游 ${short} 发生冲突：${conflicts}"
+      exit 1
+    fi
   fi
 
   if ! verify_multiboot_patches; then
