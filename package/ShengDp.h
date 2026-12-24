@@ -22,6 +22,9 @@ typedef void (*ShengDpHotplugCb)(bool connected, void *ctx);
 void sheng_dp_probe(void);
 uint32_t sheng_dp_altmode_start(uint8_t *out);
 uint32_t sheng_dp_altmode_receive(const uint8_t *data, uint32_t length, uint8_t *out);
+bool sheng_dp_altmode_is_acked(void);
+void sheng_dp_altmode_note_sent(uint32_t retries);
+void sheng_dp_altmode_reset_link(void);
 size_t sheng_dp_format_report(char *out, size_t capacity);
 int sheng_dp_control(int set, int value);
 
@@ -30,6 +33,8 @@ bool sheng_dp_is_ready(void);
 unsigned sheng_dp_get_edid(uint8_t *out, unsigned max_bytes);
 unsigned sheng_dp_get_modes(struct ShengDpTiming *out, unsigned max_modes);
 bool sheng_dp_get_active_mode(struct ShengDpTiming *out);
+// The mode this same display showed before its link was lost, on a cable that stayed attached.
+bool sheng_dp_get_resume_mode(struct ShengDpTiming *out);
 bool sheng_dp_set_mode(const struct ShengDpTiming *mode, bool enable_tpg);
 void sheng_dp_get_identity(char mfg_out[4], uint16_t *prod_out, uint8_t *w_cm_out,
                            uint8_t *h_cm_out, char name_out[16]);
@@ -39,6 +44,8 @@ uint32_t sheng_dp_max_pclk_khz(void);
 // Phase 3 DPU 9.0 INTF_0 second scanout pipeline hooks (CTL_1 + DMA4/5 + LM4/5 + PP4/5 + MERGE_3D_2 + INTF_0):
 bool sheng_dp_dpu_start(const struct ShengDpTiming *mode, uint32_t iova, uint32_t stride, bool solid_black);
 bool sheng_dp_dpu_flip(uint32_t iova, uint32_t stride, uint32_t width, uint32_t height, bool solid_black);
+bool sheng_dp_dpu_flip_ubwc(uint32_t iova, uint32_t stride, uint32_t width, uint32_t height,
+                            bool solid_black, const struct ShengDpUbwc *ubwc);
 void sheng_dp_dpu_stop(void);
 uint32_t sheng_dp_dpu_frame_count(void);
 bool sheng_dp_dpu_flush_pending(void);
