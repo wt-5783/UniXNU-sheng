@@ -220,7 +220,9 @@ jobs:
             # Homebrew dropped x86_64 macOS 26 bottles; reuse preinstalled llvm@20, cmake, ninja,
             # pkgconf, zstd, openssl@3, rustup and install only small/prebuilt tools + standalone lld.
             HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
-              brew install dtc mtools bison unifdef blacktop/tap/ipsw lld@20
+              brew install dtc mtools bison unifdef blacktop/tap/ipsw
+            HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+              brew install --ignore-dependencies lld@20 || true
             GLSLANG_DIR="$(pwd)/glslang-prebuilt"
             mkdir -p "$GLSLANG_DIR"
             curl -fsSL "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz" \
@@ -271,6 +273,7 @@ jobs:
               rm -rf "$LLD_DIR/src" "$LLD_DIR/build" "$LLD_DIR/lld.tar.xz" "$LLD_DIR/cmake.tar.xz" "$LLD_DIR/libunwind.tar.xz"
               LLD_PREFIX="$LLD_DIR/install"
             fi
+            "$LLD_PREFIX/bin/lld-link" --version
             [ -e /usr/local/opt/llvm ] || ln -s "$LLVM_PREFIX" /usr/local/opt/llvm
             [ -e /usr/local/opt/lld ] || ln -s "$LLD_PREFIX" /usr/local/opt/lld
           else
@@ -422,6 +425,32 @@ jobs:
           if [ "$USES_SEED" = true ] && [ "$INIT_DATA" = true ]; then
             args+=(--init-data)
           fi
+          python3 - <<'PY'
+          import hashlib, json, subprocess, time
+          from pathlib import Path
+          m = json.loads(Path("firmware/bluetooth/manifest.json").read_text())
+          base = m["repository"].replace("github.com", "raw.githubusercontent.com") + "/" + m["commit"] + "/qca/"
+          dst_dir = Path(".cache/firmware/qca")
+          dst_dir.mkdir(parents=True, exist_ok=True)
+          for name, meta in m["files"].items():
+              dst = dst_dir / name
+              if dst.is_file() and hashlib.sha256(dst.read_bytes()).hexdigest() == meta["sha256"]:
+                  continue
+              for attempt in range(1, 6):
+                  try:
+                      subprocess.run(
+                          ["curl", "-fsSL", "--retry", "5", "--retry-delay", "3", "--retry-all-errors", base + name, "-o", str(dst)],
+                          check=True,
+                      )
+                      if hashlib.sha256(dst.read_bytes()).hexdigest() == meta["sha256"]:
+                          print(f"Prefetched {name} ({meta['bytes']} B)")
+                          break
+                  except Exception as exc:
+                      print(f"Attempt {attempt}/5 failed for {name}: {exc}")
+                      if attempt == 5:
+                          raise
+                      time.sleep(attempt * 3)
+          PY
           scripts/package.sh "${args[@]}"
 
       - name: stage UEFI FD and verify preserved seed binding
