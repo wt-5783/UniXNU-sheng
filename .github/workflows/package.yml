@@ -215,9 +215,59 @@ jobs:
 
       - name: tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if [ "$(uname -m)" = "x86_64" ]; then
+            # Homebrew dropped x86_64 macOS 26 bottles; reuse preinstalled llvm@20, cmake, ninja,
+            # pkgconf, zstd, openssl@3, rustup and install only small/prebuilt tools + standalone lld.
+            HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+              brew install dtc mtools bison unifdef blacktop/tap/ipsw
+            LLVM_PREFIX=$(brew --prefix llvm@20)
+            [ -x "$LLVM_PREFIX/bin/clang" ] || { echo "Missing preinstalled llvm@20 at $LLVM_PREFIX" >&2; exit 1; }
+            LLD_DIR="$(pwd)/lld-prebuilt"
+            if command -v lld-link >/dev/null 2>&1; then
+              LLD_PREFIX="$(dirname "$(dirname "$(command -v lld-link)")")"
+            elif [ -x "$(brew --prefix lld@20 2>/dev/null)/bin/lld-link" ]; then
+              LLD_PREFIX="$(brew --prefix lld@20)"
+            else
+              LLVM_VER="$("$LLVM_PREFIX/bin/llvm-config" --version)"
+              mkdir -p "$LLD_DIR/src" "$LLD_DIR/build" "$LLD_DIR/install"
+              curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/lld-${LLVM_VER}.src.tar.xz" -o "$LLD_DIR/lld.tar.xz"
+              curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/cmake-${LLVM_VER}.src.tar.xz" -o "$LLD_DIR/cmake.tar.xz"
+              curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/libunwind-${LLVM_VER}.src.tar.xz" -o "$LLD_DIR/libunwind.tar.xz"
+              tar -xf "$LLD_DIR/lld.tar.xz" -C "$LLD_DIR/src"
+              tar -xf "$LLD_DIR/cmake.tar.xz" -C "$LLD_DIR/src"
+              tar -xf "$LLD_DIR/libunwind.tar.xz" -C "$LLD_DIR/src"
+              mv "$LLD_DIR/src/cmake-${LLVM_VER}.src" "$LLD_DIR/src/cmake"
+              mv "$LLD_DIR/src/libunwind-${LLVM_VER}.src" "$LLD_DIR/src/libunwind"
+              mkdir -p "$LLD_DIR/src/llvm"
+              cmake -G Ninja -S "$LLD_DIR/src/lld-${LLVM_VER}.src" -B "$LLD_DIR/build" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX="$LLD_DIR/install" \
+                -DCMAKE_PREFIX_PATH="$(brew --prefix zstd);$LLVM_PREFIX" \
+                -DCMAKE_INSTALL_RPATH="@loader_path/../lib;$LLVM_PREFIX/lib" \
+                -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+                -DLLVM_DIR="$LLVM_PREFIX/lib/cmake/llvm" \
+                -DLLVM_COMMON_CMAKE_UTILS="$LLD_DIR/src/cmake" \
+                -DLLVM_MAIN_SRC_DIR="$LLD_DIR/src/llvm" \
+                -DLLD_BUILT_STANDALONE=ON \
+                -DBUILD_SHARED_LIBS=ON \
+                -DLLVM_LINK_LLVM_DYLIB=ON \
+                -DLLVM_INCLUDE_TESTS=OFF \
+                -DLLVM_USE_SYMLINKS=ON
+              ninja -C "$LLD_DIR/build" -j"$(sysctl -n hw.ncpu)"
+              cmake --install "$LLD_DIR/build"
+              [ -e "$LLD_DIR/install/bin/lld-link" ] || ln -sf lld "$LLD_DIR/install/bin/lld-link"
+              "$LLD_DIR/install/bin/lld-link" --version
+              rm -rf "$LLD_DIR/src" "$LLD_DIR/build" "$LLD_DIR/lld.tar.xz" "$LLD_DIR/cmake.tar.xz" "$LLD_DIR/libunwind.tar.xz"
+              LLD_PREFIX="$LLD_DIR/install"
+            fi
+            [ -e /usr/local/opt/llvm ] || ln -s "$LLVM_PREFIX" /usr/local/opt/llvm
+            [ -e /usr/local/opt/lld ] || ln -s "$LLD_PREFIX" /usr/local/opt/lld
+          else
+            brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+            LLVM_PREFIX=$(brew --prefix llvm)
+            LLD_PREFIX=$(brew --prefix lld)
+          fi
           BISON_PREFIX=$(brew --prefix bison)
           # Keep Homebrew llvm OFF PATH so Xcode clang compiles XNU/macOS cleanly.
           {
