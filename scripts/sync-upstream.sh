@@ -31,15 +31,46 @@ verify_multiboot_patches() {
   git -C "$tmpdir/ShengUfs" apply --check "$REPO_ROOT/local-patches/shengufs-macos-and-share.patch"
   echo "  ✔ shengufs-macos-and-share.patch 兼容 ShengUfs@${ufs_sha:0:10}"
 
-  # 2. 校验 package.yml 固定的 uefi-sheng 提交补丁
+  # 2. 校验固定 uefi-sheng 提交补丁（优先读取 configs/companion-pins.toml，兼容旧版 package.yml）
   local uefi_sha
-  uefi_sha="$(python3 - "$REPO_ROOT/.github/workflows/package.yml" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r"repository:\s*UniXNU/uefi-sheng\s*\n\s*ref:\s*([0-9a-fA-F]{7,40})", text)
-if not m:
-    raise SystemExit("无法从 package.yml 解析 UniXNU/uefi-sheng ref")
-print(m.group(1))
+  uefi_sha="$(python3 - "$REPO_ROOT/configs/companion-pins.toml" "$REPO_ROOT/.github/workflows/package.yml" <<'PY'
+import pathlib, re, sys
+
+pins_path = pathlib.Path(sys.argv[1])
+pkg_path = pathlib.Path(sys.argv[2])
+
+sha = ""
+if pins_path.is_file():
+    text = pins_path.read_text(encoding="utf-8")
+    try:
+        import tomllib
+        sha = tomllib.loads(text)["companion"]["uefi"]["commit"]
+    except ModuleNotFoundError:
+        sec = None
+        for raw in text.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            m = re.match(r"^\[companion\.([a-z0-9_]+)\]$", line)
+            if m:
+                sec = m.group(1)
+                continue
+            m = re.match(r'^commit\s*=\s*"([0-9a-fA-F]{7,40})"$', line)
+            if sec == "uefi" and m:
+                sha = m.group(1)
+                break
+    except (KeyError, TypeError) as exc:
+        raise SystemExit(f"无法从 configs/companion-pins.toml 解析 companion.uefi.commit: {exc}")
+
+if not sha and pkg_path.is_file():
+    text = pkg_path.read_text(encoding="utf-8")
+    m = re.search(r"repository:\s*UniXNU/uefi-sheng\s*\n\s*ref:\s*([0-9a-fA-F]{7,40})", text)
+    if m:
+        sha = m.group(1)
+
+if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+    raise SystemExit("无法从 configs/companion-pins.toml 或 package.yml 解析 UniXNU/uefi-sheng ref")
+print(sha)
 PY
 )"
   git init -q "$tmpdir/uefi-sheng"
@@ -47,6 +78,11 @@ PY
   git -C "$tmpdir/uefi-sheng" checkout -q FETCH_HEAD
   git -C "$tmpdir/uefi-sheng" apply --check "$REPO_ROOT/local-patches/uefi-sheng-ufs.patch"
   echo "  ✔ uefi-sheng-ufs.patch 兼容 uefi-sheng@${uefi_sha:0:10}"
+
+  # 3. 校验上游伴随仓库 pin 与工作流一致性（若脚本存在）
+  if [ -f "$REPO_ROOT/scripts/check-companion-pins.py" ]; then
+    python3 "$REPO_ROOT/scripts/check-companion-pins.py"
+  fi
 }
 
 echo "==> [1/3] 拉取上游 ${UPSTREAM_REPO}:main"
@@ -66,7 +102,7 @@ if git merge-base --is-ancestor "$sha" HEAD; then
   echo "  ✔ main 已包含上游最新提交 ${short}。"
 else
   base="$(git merge-base HEAD "$sha")"
-  if ! git diff --quiet "$base" "$sha" -- .github/workflows && [ "$HAS_SYNC_TOKEN" != "true" ]; then
+  if [ "$DRY_RUN" != "true" ] && ! git diff --quiet "$base" "$sha" -- .github/workflows && [ "$HAS_SYNC_TOKEN" != "true" ]; then
     changed_list="$(git diff --name-only "$base" "$sha" -- .github/workflows | tr '\n' ' ')"
     echo "::error::上游修改了 .github/workflows/* (${changed_list}) 且未配置 SYNC_TOKEN，请配置带 repo+workflow 权限的 SYNC_TOKEN 或手动合并：https://github.com/${UPSTREAM_REPO}/compare/${base}...${sha}"
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
